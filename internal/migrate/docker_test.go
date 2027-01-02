@@ -7,7 +7,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"nshc/internal/backend"
 	"nshc/internal/conformance"
@@ -233,5 +236,117 @@ export default app({
 	}
 	if out := without.String(); !strings.Contains(out, "mail_not_configured") || !strings.Contains(out, "nshc serve --target "+tg.Name+" --dev-code") {
 		t.Errorf("a deploy without a sender does not say so:\n%s", out)
+	}
+}
+
+// An update that cannot work leaves the container in service as it was, one
+// that fails at the switch puts it back, and one that works replaces it at the
+// same address after a short gap.
+func TestContainerUpdate(t *testing.T) {
+	needStandIn(t, "docker")
+	if err := exec.Command("docker", "info").Run(); err != nil {
+		t.Skip("docker is not running")
+	}
+	ctx := t.Context()
+	dir := filepath.Join(t.TempDir(), "update")
+	if err := project.Init(dir, "a@x.io", ""); err != nil {
+		t.Fatal(err)
+	}
+	deploy := func(more testCreds) error {
+		e := newEnv(t, dir)
+		c := testCreds{provider.KeyPGURL: os.Getenv("NSHC_PG_URL")}
+		maps.Copy(c, more)
+		e.Creds = c
+		return e.Deploy(ctx, "docker")
+	}
+	t.Cleanup(func() {
+		e := newEnv(t, dir)
+		e.Creds = testCreds{provider.KeyPGURL: os.Getenv("NSHC_PG_URL")}
+		if err := e.Destroy(context.Background(), "docker-01", true); err != nil {
+			t.Error(err)
+		}
+	})
+	if err := deploy(nil); err != nil {
+		t.Fatal(err)
+	}
+	box := "nshc-" + strings.ReplaceAll(newEnv(t, dir).Slug(), "_", "-") + "-docker-01"
+	id := func() string {
+		out, _ := exec.Command("docker", "inspect", "--format", "{{.Id}} {{.State.Status}}", box).Output()
+		return strings.TrimSpace(string(out))
+	}
+	at := newEnv(t, dir).S.ActiveTarget().Entry
+	client := &http.Client{Timeout: 2 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}}
+	answers := func() bool {
+		res, err := client.Get(at + "/api/health")
+		if err != nil {
+			return false
+		}
+		res.Body.Close()
+		return res.StatusCode == 200
+	}
+	first := id()
+
+	// The new entry gives up at its start: the old one is not touched.
+	err := deploy(testCreds{provider.KeyMailFrom: "nobody", provider.KeySMTPURL: "smtp://127.0.0.1:1"})
+	if err == nil || !strings.Contains(err.Error(), "nothing was replaced") || !strings.Contains(err.Error(), "mail:") {
+		t.Errorf("an entry that cannot start: %v", err)
+	}
+	if id() != first || !answers() {
+		t.Errorf("the container in service was %s, is %s", first, id())
+	}
+
+	// It works, and its place is taken: the old one comes back.
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	err = deploy(testCreds{provider.KeyDockerPublish: busy.Addr().String()})
+	if err == nil || !strings.Contains(err.Error(), "runs again") {
+		t.Errorf("a port that is taken: %v", err)
+	}
+	for range 50 {
+		if answers() {
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if id() != first || !answers() {
+		t.Errorf("the container in service was %s, is %s", first, id())
+	}
+
+	// A good one, watched from outside all the while.
+	stop, gap := make(chan struct{}), make(chan time.Duration)
+	go func() {
+		var longest time.Duration
+		last := time.Now()
+		for {
+			select {
+			case <-stop:
+				gap <- longest
+				return
+			case <-time.After(20 * time.Millisecond):
+				if answers() {
+					longest = max(longest, time.Since(last))
+					last = time.Now()
+				}
+			}
+		}
+	}()
+	err = deploy(nil)
+	close(stop)
+	longest := <-gap
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Logf("longest gap between two answers: %s", longest.Round(time.Millisecond))
+	if longest > 10*time.Second {
+		t.Errorf("the app was away for %s", longest)
+	}
+	if id() == first || newEnv(t, dir).S.ActiveTarget().Entry != at || !answers() {
+		t.Errorf("after the update: %s at %s, was at %s", id(), newEnv(t, dir).S.ActiveTarget().Entry, at)
+	}
+	if out, _ := exec.Command("docker", "ps", "-a", "--filter", "name="+box+"-", "--format", "{{.Names}}").Output(); len(out) > 0 {
+		t.Errorf("left behind: %s", out)
 	}
 }

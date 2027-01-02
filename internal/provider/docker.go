@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"nshc/internal/backend"
 	"nshc/internal/model"
@@ -124,7 +125,8 @@ func fromContainer(u *url.URL) {
 
 // DeployEntry builds the target's image (the entry function, the app's site,
 // the database's CA bundle) and replaces the target's container with one
-// from it. The container keeps its published port across deploys.
+// from it. The container keeps its published port across deploys, and stays
+// in service until the new one has shown that it works.
 func (p docker) DeployEntry(ctx context.Context, s *Project, t *project.Target) (string, error) {
 	if _, err := exec.LookPath("docker"); err != nil {
 		return "", errors.New("a docker target needs the docker command line")
@@ -165,7 +167,7 @@ func (p docker) DeployEntry(ctx context.Context, s *Project, t *project.Target) 
 	}
 	dsn.User, dsn.Path = url.UserPassword(role, pw), "/"+t.Locator
 	name := containerName(s, t)
-	run := []string{"run", "-d", "--name", name, "--restart", "unless-stopped", "--add-host", dockerHost + ":host-gateway"}
+	run := []string{"--add-host", dockerHost + ":host-gateway"}
 	if s.Creds.Lookup(t.Name, KeyPGURL) == "" {
 		// The stand-in database is a container too: the two meet on a
 		// network of their own, where it answers by name.
@@ -268,29 +270,13 @@ func (p docker) DeployEntry(ctx context.Context, s *Project, t *project.Target) 
 		return "", err
 	}
 
-	// A container of this target that is already there gives up its place,
-	// and its port goes to the new one.
 	publish := s.Creds.Lookup(t.Name, KeyDockerPublish)
-	if publish == "" {
-		publish = "127.0.0.1:"
-		if old, err := dockerRun(ctx, "port", name, entryPort+"/tcp"); err == nil && old != "" {
-			publish = strings.SplitN(old, "\n", 2)[0]
-		}
-	}
-	if !strings.Contains(publish, ":") {
+	if publish != "" && !strings.Contains(publish, ":") {
 		return "", fmt.Errorf("NSHC_DOCKER_PUBLISH must be <address>:<port>, got %q", publish)
 	}
-	dockerRun(ctx, "rm", "--force", name)
-	if _, err := dockerRun(ctx, append(run, "--publish", publish+":"+entryPort, "--env-file", envFile, name)...); err != nil {
-		return "", err
-	}
-	bound, err := dockerRun(ctx, "port", name, entryPort+"/tcp")
+	port, err := replaceContainer(ctx, name, publish, append(run, "--env-file", envFile), name)
 	if err != nil {
 		return "", err
-	}
-	_, port, err := net.SplitHostPort(strings.SplitN(bound, "\n", 2)[0])
-	if err != nil {
-		return "", fmt.Errorf("container %s runs, but docker reports no published port (%q)", name, bound)
 	}
 	origin := s.Creds.Lookup(t.Name, KeyDockerOrigin)
 	if origin == "" {
@@ -298,6 +284,139 @@ func (p docker) DeployEntry(ctx context.Context, s *Project, t *project.Target) 
 	}
 	s.Log(fmt.Sprintf("container %s runs, published on port %s", name, port))
 	return strings.TrimRight(origin, "/"), nil
+}
+
+// replaceContainer puts a container from image in the place of the one called
+// name, if there is one, and returns the port it is published on. The new one
+// first runs beside the old, on a port of its own, and must answer. Then the
+// old one stops and gives up its port, which takes about a second; when the
+// new one does not come up there, the old one is started again.
+//
+// publish is <address>:<port>, "" for where the container is now, or a free
+// port of 127.0.0.1. options are those of `docker run`.
+func replaceContainer(ctx context.Context, name, publish string, options []string, image string) (port string, err error) {
+	next, old := name+"-next", name+"-old"
+	// Cleaning up and going back are done also when the command is cancelled.
+	always := context.WithoutCancel(ctx)
+	start := func(container, publish string, more ...string) error {
+		args := append([]string{"run", "-d", "--name", container, "--publish", publish + ":" + entryPort}, more...)
+		_, err := dockerRun(ctx, append(append(args, options...), image)...)
+		return err
+	}
+	goBack := func() error {
+		dockerRun(always, "rm", "--force", name)
+		if _, err := dockerRun(always, "rename", old, name); err != nil {
+			return err
+		}
+		_, err := dockerRun(always, "start", name)
+		return err
+	}
+
+	// A run that died between the two left the old one aside.
+	if containerState(ctx, old) != "" {
+		if containerState(ctx, name) == "running" {
+			dockerRun(ctx, "rm", "--force", old)
+		} else if err := goBack(); err != nil {
+			return "", err
+		}
+	}
+
+	dockerRun(ctx, "rm", "--force", next)
+	defer dockerRun(always, "rm", "--force", next)
+	if err := start(next, "127.0.0.1:"); err != nil {
+		return "", err
+	}
+	if err := containerAnswers(ctx, next); err != nil {
+		return "", fmt.Errorf("the new container does not work, and nothing was replaced: %w", err)
+	}
+	was := containerState(ctx, name)
+	before, _ := publishedAt(ctx, name)
+	if publish == "" {
+		// Named outright, a port is the same after a restart of the machine;
+		// one that Docker chose is not.
+		if publish = before; publish == "" {
+			if publish, err = publishedAt(ctx, next); err != nil {
+				return "", err
+			}
+		}
+	}
+	dockerRun(ctx, "rm", "--force", next)
+
+	if was != "" {
+		if _, err := dockerRun(ctx, "rename", name, old); err != nil {
+			return "", err
+		}
+		if _, err = dockerRun(ctx, "stop", "--time", "5", old); err != nil {
+			return "", errors.Join(err, goBack())
+		}
+	}
+	err = start(name, publish, "--restart", "unless-stopped")
+	if err == nil {
+		err = containerAnswers(ctx, name)
+	}
+	if err != nil {
+		if was == "" {
+			dockerRun(always, "rm", "--force", name)
+			return "", err
+		}
+		if berr := goBack(); berr != nil {
+			return "", errors.Join(err, fmt.Errorf("and the container that was in service did not start again: %w", berr))
+		}
+		now, _ := publishedAt(always, name)
+		if now != before {
+			return "", fmt.Errorf("the container that was in service runs again, now published at %s (it was %s): %w", now, before, err)
+		}
+		return "", fmt.Errorf("the container that was in service runs again: %w", err)
+	}
+	if was != "" {
+		dockerRun(always, "rm", "--force", old)
+	}
+	bound, err := publishedAt(ctx, name)
+	if err != nil {
+		return "", err
+	}
+	_, port, err = net.SplitHostPort(bound)
+	return port, err
+}
+
+// containerState is "running", "exited" and so on, "" for none of that name.
+func containerState(ctx context.Context, name string) string {
+	st, _ := dockerRun(ctx, "container", "inspect", "--format", "{{.State.Status}}", name)
+	return st
+}
+
+// publishedAt is the host address the entry of a running container is at.
+func publishedAt(ctx context.Context, name string) (string, error) {
+	out, err := dockerRun(ctx, "port", name, entryPort+"/tcp")
+	if err != nil {
+		return "", err
+	}
+	first, _, _ := strings.Cut(out, "\n")
+	if _, _, err := net.SplitHostPort(first); err != nil {
+		return "", fmt.Errorf("docker reports no published port for container %s (%q)", name, out)
+	}
+	return first, nil
+}
+
+// containerAnswers waits until the entry in a container reports its health,
+// asked from inside, so that it works wherever the Docker is. What the entry
+// printed comes with the error.
+func containerAnswers(ctx context.Context, name string) error {
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		_, err := dockerRun(ctx, "exec", name, "/app/entry", "health")
+		if err == nil {
+			return nil
+		}
+		if containerState(ctx, name) != "running" || time.Now().After(deadline) || ctx.Err() != nil {
+			out, _ := exec.CommandContext(context.WithoutCancel(ctx), "docker", "logs", "--tail", "5", name).CombinedOutput()
+			return fmt.Errorf("container %s does not answer (%w)\n%s", name, err, strings.TrimSpace(string(out)))
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 func (docker) SwitchRoute(context.Context, *Project, *project.Target) error { return ErrNotBuiltIn }
@@ -317,7 +436,7 @@ func (docker) Resources(_ context.Context, s *Project, t *project.Target) ([]str
 func (p docker) Destroy(ctx context.Context, s *Project, t *project.Target) error {
 	name := containerName(s, t)
 	if _, err := exec.LookPath("docker"); err == nil {
-		for _, args := range [][]string{{"rm", "--force", name}, {"rmi", "--force", name}} {
+		for _, args := range [][]string{{"rm", "--force", name}, {"rm", "--force", name + "-next"}, {"rm", "--force", name + "-old"}, {"rmi", "--force", name}} {
 			if _, err := dockerRun(ctx, args...); err != nil && !strings.Contains(err.Error(), "No such") {
 				return err
 			}

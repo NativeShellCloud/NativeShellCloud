@@ -149,6 +149,10 @@ request for one; `nshc deploy` says so in a `Sign-in` line. `nshc serve --target
 same entry on the same database on this machine, with that code for every member, and a session made there is
 good at the container too.
 
+An update starts the new container beside the old one and asks it for its health. One that does not answer is removed,
+and the old one never stopped. Otherwise the old one finishes its requests and gives up its port, and the new one takes
+it: for a second or so nothing answers there. If the new one fails at that point, the old one is started again.
+
 nshc stops at an HTTP port. The hostname, the certificate and the proxy in front are yours, and so is the switch
 of the hostname in a migration (`--switch-cmd`).
 
