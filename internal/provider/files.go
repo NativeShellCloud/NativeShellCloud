@@ -2,6 +2,7 @@ package provider
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -35,7 +36,8 @@ type filesIner interface{ filesIn(c Credentials) string }
 // EnsureFiles makes the place for the files of the app's storages, if the
 // app has any, and records it in t.Files. Each target has its own, private.
 // Doing it again is harmless. t.Files is set before anything is made, so the
-// caller can record it even when this fails.
+// caller can record it even when this fails. A bucket that is there before
+// it is recorded is not this target's, and is refused.
 func EnsureFiles(ctx context.Context, s *Project, t *project.Target) error {
 	if len(s.App.Storages()) == 0 {
 		return nil
@@ -61,18 +63,19 @@ func EnsureFiles(ctx context.Context, s *Project, t *project.Target) error {
 	case filesS3:
 		return ensureS3(ctx, s, t)
 	case filesR2:
-		bucket := bucketName(s, t, "")
-		if t.Files == "" {
-			t.Files = filesR2 + ":" + bucket
-		}
-		bucket = strings.TrimPrefix(t.Files, filesR2+":")
+		fresh := t.Files == ""
+		bucket := cmp.Or(strings.TrimPrefix(t.Files, filesR2+":"), bucketName(s, t, ""))
 		api, account := cf{}.api(s, t)
 		var got struct{ Name string }
 		if err := api.call(ctx, "GET", "/accounts/"+account+"/r2/buckets/"+bucket, nil, &got); err == nil {
+			if fresh {
+				return errTaken("R2 bucket " + bucket)
+			}
 			return nil
 		} else if !gone(err) {
 			return err
 		}
+		t.Files = filesR2 + ":" + bucket
 		if err := api.call(ctx, "POST", "/accounts/"+account+"/r2/buckets", map[string]string{"name": bucket}, nil); err != nil {
 			return err
 		}
@@ -145,6 +148,12 @@ func ensureS3(ctx context.Context, s *Project, t *project.Target) error {
 			return err
 		}
 		region, bucket = a.region, bucketName(s, t, who.Account)
+		// In us-east-1, making a bucket one already has succeeds: ask first.
+		if err := a.run(ctx, nil, "s3api", "head-bucket", "--bucket", bucket); err == nil {
+			return errTaken("S3 bucket " + bucket)
+		} else if !strings.Contains(err.Error(), "404") && !strings.Contains(err.Error(), "Not Found") {
+			return err
+		}
 		t.Files = filesS3 + ":" + region + "/" + bucket
 	}
 	a := awsCLI{region: region}

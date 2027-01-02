@@ -215,6 +215,16 @@ func (e *Env) deploy(ctx context.Context, kind, preview string) error {
 				return fmt.Errorf("the account is not ready for a %s target; `nshc setup %s` says what to ask for. Nothing was created", provider.Spelling(kind), provider.Spelling(kind))
 			}
 		}
+		if rc, ok := prov.(provider.RouteChecker); ok && active == nil && preview == "" {
+			if err := rc.RouteFree(ctx, e.site()); err != nil {
+				return fmt.Errorf("%w\nnothing was created", err)
+			}
+		}
+		if len(e.S.Targets) == 0 && e.S.Slug == "" {
+			if old, _ := filepath.Glob(filepath.Join(e.Dir, "cloud", "history", "*.json")); len(old) > 0 {
+				e.printf("! cloud/history is from earlier work on this project, and this directory has no .nshc/ record of a target. What is made now is new and separate, and only the .nshc/ it is recorded in can update or destroy it: keep that directory.\n")
+			}
+		}
 	} else {
 		e.printf("LOCAL SIMULATION — no cloud account is used\n")
 	}

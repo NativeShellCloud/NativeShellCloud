@@ -232,6 +232,11 @@ func (e *Env) Migrate(ctx context.Context, o Options) error {
 		e.row("Files", "%d · %s · copied through this machine, most of it before the write lock", len(want), bytesText(bytes))
 	}
 	blockers = append(blockers, prov.PlanBlockers(size)...)
+	if rc, ok := prov.(provider.RouteChecker); ok && o.SwitchCmd == "" {
+		if err := rc.RouteFree(ctx, e.site()); err != nil {
+			blockers = append(blockers, err.Error())
+		}
+	}
 	if len(blockers) > 0 {
 		for _, b := range blockers {
 			e.printf("✗ %s\n", b)

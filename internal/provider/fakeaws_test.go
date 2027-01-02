@@ -205,6 +205,11 @@ func runFakeAWS(mode string, args []string) int {
 		case "iam create-role":
 			touch("role")
 			fmt.Println(`{"Role":{"Arn":"arn:role"}}`)
+		case "s3api head-bucket":
+			if !fileExists("bucket") {
+				fmt.Fprintln(os.Stderr, "An error occurred (404) when calling the HeadBucket operation: Not Found")
+				return 254
+			}
 		case "lambda get-function":
 			if !fileExists("fn") {
 				fmt.Fprintln(os.Stderr, "An error occurred (ResourceNotFoundException)")

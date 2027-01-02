@@ -75,14 +75,27 @@ func dynamoLocator(loc string) (region, table string) {
 
 func (p dynamo) Allocate(ctx context.Context, s *Project, name string) (string, error) {
 	table := awsName("nshc", s.Slug, name)
-	if !p.Real(s.Creds) {
-		return table, nil
+	loc := table
+	if p.Real(s.Creds) {
+		a, err := aws{}.cli(ctx, s, name)
+		if err != nil {
+			return "", err
+		}
+		if err := a.functionFree(ctx, table); err != nil {
+			return "", err
+		}
+		loc = a.region + "/" + table
 	}
-	a, err := aws{}.cli(ctx, s, name)
+	b, err := p.open(ctx, s, &project.Target{Name: name, Locator: loc})
 	if err != nil {
 		return "", err
 	}
-	return a.region + "/" + table, nil
+	if there, err := b.Exists(ctx); err != nil {
+		return "", err
+	} else if there {
+		return "", errTaken("DynamoDB table " + loc)
+	}
+	return loc, nil
 }
 
 // config is where t's table is reached from this process. A record made in

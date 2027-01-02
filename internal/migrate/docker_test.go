@@ -139,8 +139,9 @@ export default app({
 		return e
 	}
 	t.Cleanup(func() {
-		exec.Command("docker", "rm", "--force", "nshc-boxed-docker-01").Run()
-		exec.Command("docker", "rmi", "--force", "nshc-boxed-docker-01").Run()
+		box := "nshc-" + strings.ReplaceAll(newEnv(t, dir).Slug(), "_", "-") + "-docker-01"
+		exec.Command("docker", "rm", "--force", box).Run()
+		exec.Command("docker", "rmi", "--force", box).Run()
 		for _, tg := range newEnv(t, dir).S.Targets {
 			if tg.Kind == "docker" {
 				_ = backend.DropPGDatabase(context.Background(), admin, tg.Locator)

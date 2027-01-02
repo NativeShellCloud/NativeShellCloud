@@ -65,12 +65,38 @@ func (p aws) RealNote(c Credentials) string {
 }
 
 func (p aws) Allocate(ctx context.Context, s *Project, name string) (string, error) {
-	if p.remote(s.Creds) && s.Creds.Lookup(name, KeyPGURL) == "" {
-		if _, err := p.server(ctx, s, name, true); err != nil {
+	if p.remote(s.Creds) {
+		a, err := p.cli(ctx, s, name)
+		if err != nil {
 			return "", err
 		}
+		// Before the server, which takes minutes to make.
+		if err := a.functionFree(ctx, functionName(s, &project.Target{Name: name})); err != nil {
+			return "", err
+		}
+		if s.Creds.Lookup(name, KeyPGURL) == "" {
+			if _, err := p.server(ctx, s, name, true); err != nil {
+				return "", err
+			}
+		}
 	}
-	return "nshc_" + s.Slug + "_" + strings.ReplaceAll(name, "-", "_"), nil
+	admin, err := p.adminURL(ctx, s, name)
+	if err != nil {
+		return "", err
+	}
+	return newDatabase(ctx, s, admin, name)
+}
+
+// newDatabase is the name of a new target's database on the server of admin.
+// Opening the target makes it, so one of that name must not be there yet.
+func newDatabase(ctx context.Context, s *Project, admin, target string) (string, error) {
+	db := "nshc_" + s.Slug + "_" + strings.ReplaceAll(target, "-", "_")
+	if there, err := backend.PGDatabaseExists(ctx, admin, db); err != nil {
+		return "", err
+	} else if there {
+		return "", errTaken("PostgreSQL database " + db)
+	}
+	return db, nil
 }
 
 // adminURL is the privileged URL of the server a target's database is on.

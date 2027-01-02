@@ -477,6 +477,12 @@ type Migration struct {
 
 // State is .nshc/state.json.
 type State struct {
+	// Slug is the project's name as the names of its resources carry it:
+	// the directory's name and a random part, fixed before the first target
+	// is made. Two checkouts therefore never mean the same database, and a
+	// renamed directory still finds its own. "" in a project that made its
+	// first target before this was kept: there it is the directory's name.
+	Slug   string `json:"slug,omitempty"`
 	Active string `json:"active"`
 	// Endpoint is the API origin compiled into generated/cloud.ts, e.g.
 	// https://todo.example.com. Empty means same origin (web builds only).

@@ -124,5 +124,5 @@ func (u *Packages) PutWorker(ctx context.Context, script []byte) error {
 // refused, whoever says yes: one that another Worker answers at, such as the
 // app's own, and one with DNS records.
 func (u *Packages) Attach(ctx context.Context, host string) error {
-	return attachDomain(ctx, u.api, u.account, host, u.name, false, nil)
+	return attachDomain(ctx, u.api, u.account, host, u.name, nil, nil)
 }

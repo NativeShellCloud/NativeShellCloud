@@ -500,6 +500,15 @@ func (d *Dynamo) indexEmails(ctx context.Context) error {
 	return nil
 }
 
+// Exists says whether the table is there.
+func (d *Dynamo) Exists(ctx context.Context) (bool, error) {
+	_, err := d.c.DescribeTable(ctx, &dynamodb.DescribeTableInput{TableName: &d.table})
+	if _, gone := errors.AsType[*types.ResourceNotFoundException](err); gone {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 func (d *Dynamo) ensureTable(ctx context.Context) error {
 	describe := &dynamodb.DescribeTableInput{TableName: &d.table}
 	_, err := d.c.DescribeTable(ctx, describe)
