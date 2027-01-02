@@ -13,7 +13,7 @@ runs Docker (a container + your PostgreSQL). All of them speak the same HTTP pro
 and `nshc migrate` moves the users and the data from one target to another later.
 
 ```sh
-nshc init todo --owner you@example.com --endpoint https://todo.example.com
+nshc init todo --owner you@example.com   # --endpoint https://<hostname> when you have one for it
 cd todo
 nshc dev                       # run it on this machine: a stand-in of its own, sign-in code 123456
 nshc                           # deploy it; the same as nshc deploy. --target cf|aws|docker to choose
@@ -52,7 +52,7 @@ go test ./internal/migrate -run TestNshAppAcrossClouds -v    # one build through
 By hand:
 
 ```sh
-bin/nshc init todo --owner a@example.com --endpoint https://todo.example.com && cd todo
+bin/nshc init todo --owner a@example.com && cd todo
 ../bin/nshc deploy             # no --target: the first of cf, aws, docker that can run what cloud.ts declares
 ../bin/nshc api --as a@example.com signin
 ../bin/nshc api --as a@example.com todos add title="Ship the first NSH app"

@@ -39,7 +39,9 @@ Main path:
                                         it. The app's source files are not written; .gitignore gets two
                                         lines. Anywhere else: unpack the Todo
                                         template (a real nsh app). <dir> defaults to the current directory,
-                                        --owner to the email git commits with
+                                        --owner to the email git commits with. --endpoint is a hostname of
+                                        yours; without it the app calls the address its first deploy to a
+                                        real account is given
   nshc init [<dir>] --site [--owner <email>] [--endpoint <origin>]
                                         start a static site instead: cloud.ts with site.static('site')
   nshc dev [--addr 127.0.0.1:8787] [--code <6 digits>] [--target cf|aws]
@@ -344,7 +346,7 @@ func gitEmail(dir string) string {
 func cmdInit(base string, args []string) error {
 	fs := flag.NewFlagSet("init", flag.ContinueOnError)
 	owner := fs.String("owner", "", "owner email (default: the email git commits with)")
-	ep := fs.String("endpoint", "https://todo.example.com", "API origin the app talks to")
+	ep := fs.String("endpoint", "", "the app's own address, such as https://todo.example.com (default: the one its first real deploy is given)")
 	site := fs.Bool("site", false, "start a static site instead of the Todo app")
 	pos, err := parse(fs, args)
 	if err != nil {
@@ -360,9 +362,13 @@ func cmdInit(base string, args []string) error {
 			dir = filepath.Join(base, dir)
 		}
 	}
-	u, err := checkEndpoint(*ep)
-	if err != nil {
-		return err
+	host := ""
+	if *ep != "" {
+		u, err := checkEndpoint(*ep)
+		if err != nil {
+			return err
+		}
+		host = u.Hostname()
 	}
 	if *owner == "" {
 		// The directory may not exist yet: ask git where the command runs.
@@ -377,9 +383,9 @@ func cmdInit(base string, args []string) error {
 	case *site:
 		err = project.InitSite(dir, *owner)
 	case adopt:
-		allowed, err = project.Adopt(dir, *owner, u.Hostname())
+		allowed, err = project.Adopt(dir, *owner, host)
 	default:
-		err = project.Init(dir, *owner, u.Hostname())
+		err = project.Init(dir, *owner, host)
 	}
 	if err != nil {
 		return err
@@ -399,8 +405,8 @@ func cmdInit(base string, args []string) error {
 		fmt.Printf("✓ Backend added to the nsh app in %s: cloud.ts, %s, nshc.lock (local files only; the app's own files are untouched)\n", dir, project.MembersFile)
 		fmt.Println("  cloud.ts starts with one collection, notes: replace it with what the app stores, then use it from the app:")
 		fmt.Println("    import { auth, db } from \"./generated/cloud\"")
-		if !allowed {
-			fmt.Printf("  nsh.json does not let the app reach %s yet: add it to capabilities.network.hosts\n", u.Hostname())
+		if host != "" && !allowed {
+			fmt.Printf("  nsh.json does not let the app reach %s yet: add it to capabilities.network.hosts\n", host)
 		}
 	default:
 		fmt.Printf("✓ Todo template written to %s (local files only)\n", dir)
@@ -494,7 +500,7 @@ func cmdGen(dir string, args []string) error {
 		if err != nil {
 			return err
 		}
-		st.Endpoint = strings.TrimRight(*ep, "/")
+		st.Endpoint, st.EndpointOf = strings.TrimRight(*ep, "/"), ""
 		if err := st.Save(dir); err != nil {
 			return err
 		}

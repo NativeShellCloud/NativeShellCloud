@@ -59,6 +59,16 @@ keeps the names it has: the directory's name alone.
 - **Keep `.nshc/`.** Only the directory with the record of a target can update or destroy it. A CI job that throws its
   directory away leaves behind what it deployed, one set a run. Do not deploy to a real account from such a job.
 
+## The app's address
+
+`nshc init --endpoint https://<hostname>`, or later `nshc gen --endpoint https://<hostname>`, gives the app a hostname of
+yours. Cloudflare needs it to be in a zone of the account; on AWS and in a container you point it yourself.
+
+Without one, or with an address under `example.com`, the app calls the address the cloud gave the write end
+(`*.workers.dev`, `*.lambda-url.<region>.on.aws`). The first real deploy puts it in `generated/cloud.ts` and says which
+host to add to `nsh.json`. That address belongs to the target: after a migration new builds get the new one, and builds
+already installed keep calling the old end. Set a hostname of your own before you give the app to others.
+
 ## AWS without a server: DynamoDB
 
 `NSHC_AWS_REMOTE=1 nshc deploy --target aws` makes two things, both billed by the request: the table

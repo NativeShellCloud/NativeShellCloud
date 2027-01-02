@@ -23,6 +23,7 @@ import (
 type hosted struct {
 	provider.Provider // cf: capabilities, identities, limits
 	origin            string
+	noRoute           bool // as on AWS: the public address is the operator's to point
 	deployed, routed  []string
 }
 
@@ -41,6 +42,9 @@ func (h *hosted) DeployEntry(_ context.Context, _ *provider.Project, t *project.
 	return h.origin, nil
 }
 func (h *hosted) SwitchRoute(_ context.Context, _ *provider.Project, t *project.Target) error {
+	if h.noRoute {
+		return provider.ErrNotBuiltIn
+	}
 	h.routed = append(h.routed, t.Name)
 	return nil
 }

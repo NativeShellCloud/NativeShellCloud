@@ -410,6 +410,9 @@ func (e *Env) deploy(ctx context.Context, kind, preview string) error {
 		}
 		e.row("Ready", "%s", e.S.Endpoint)
 	case errors.Is(err, provider.ErrNotBuiltIn):
+		if err := e.ownAddress(t2); err != nil {
+			return err
+		}
 		e.ready(t2)
 	default:
 		return fmt.Errorf("%s answers at %s, but the public address was not pointed at it: %w", t2.Name, origin, err)
