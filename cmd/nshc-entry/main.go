@@ -13,22 +13,29 @@
 //	NSHC_SITE_DIR      directory of the app's site, if it has one
 //
 // Outside Lambda (no AWS_LAMBDA_RUNTIME_API) it is an HTTP server on
-// NSHC_ADDR: that is how it runs in a container, and in tests.
+// NSHC_ADDR: that is how it runs in a container, and in tests. There,
+// `nshc-entry health` asks the server next to it whether it answers, and
+// fails when it does not: the image holds no shell or curl to do so.
 package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"mime"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -47,6 +54,12 @@ import (
 
 func main() {
 	ctx := context.Background()
+	if len(os.Args) == 2 && os.Args[1] == "health" {
+		if err := health(ctx, cmp.Or(os.Getenv("NSHC_ADDR"), defaultAddr)); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	var app model.App
 	if err := json.Unmarshal([]byte(os.Getenv("NSHC_MODEL")), &app); err != nil || app.Auth == "" {
 		log.Fatalf("NSHC_MODEL: not a model (%v)", err)
@@ -89,17 +102,57 @@ func main() {
 		log.Fatal(err)
 	}
 	if os.Getenv("AWS_LAMBDA_RUNTIME_API") == "" {
-		addr := os.Getenv("NSHC_ADDR")
-		if addr == "" {
-			addr = "127.0.0.1:8787"
-		}
+		addr := cmp.Or(os.Getenv("NSHC_ADDR"), defaultAddr)
 		log.Printf("nshc-entry listening on %s", addr)
 		srv := &http.Server{Addr: addr, Handler: h, ReadHeaderTimeout: 10 * time.Second}
-		log.Fatal(srv.ListenAndServe())
+		// Told to stop, it takes no more requests and finishes those it has.
+		stop, cancel := signal.NotifyContext(ctx, syscall.SIGTERM, os.Interrupt)
+		defer cancel()
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			<-stop.Done()
+			grace, cancel := context.WithTimeout(ctx, 4*time.Second)
+			defer cancel()
+			_ = srv.Shutdown(grace)
+		}()
+		if err := srv.ListenAndServe(); !errors.Is(err, http.ErrServerClosed) {
+			log.Fatal(err)
+		}
+		<-done
+		return
 	}
 	lambda.Start(func(ctx context.Context, ev events.LambdaFunctionURLRequest) (events.LambdaFunctionURLResponse, error) {
 		return serve(ctx, h, ev), nil
 	})
+}
+
+const defaultAddr = "127.0.0.1:8787"
+
+// health asks the entry listening on addr of this machine for its health.
+func health(ctx context.Context, addr string) error {
+	_, port, err := net.SplitHostPort(addr)
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+net.JoinHostPort("127.0.0.1", port)+"/api/health", nil)
+	if err != nil {
+		return err
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer res.Body.Close()
+	var out struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil || res.StatusCode != 200 || !out.OK {
+		return fmt.Errorf("health answered HTTP %d", res.StatusCode)
+	}
+	return nil
 }
 
 // serve turns a function URL event into an HTTP request for h.
