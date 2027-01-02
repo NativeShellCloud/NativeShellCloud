@@ -2,6 +2,7 @@
 package project
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"embed"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"html"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -59,6 +61,7 @@ type Project struct {
 }
 
 // Init writes the Todo template into dir. It refuses to overwrite files.
+// apiHost is the host the app may call, "" while it has no address.
 func Init(dir, owner, apiHost string) error {
 	if !emailRe.MatchString(owner) {
 		return fmt.Errorf("--owner %q is not an email address", owner)
@@ -77,6 +80,9 @@ func Init(dir, owner, apiHost string) error {
 		out := e.Name()
 		if out == "gitignore" {
 			out = ".gitignore"
+		}
+		if apiHost == "" {
+			b = bytes.ReplaceAll(b, []byte(`["__API_HOST__"]`), []byte("[]"))
 		}
 		id := strings.Map(func(r rune) rune {
 			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') {
@@ -485,8 +491,12 @@ type State struct {
 	Slug   string `json:"slug,omitempty"`
 	Active string `json:"active"`
 	// Endpoint is the API origin compiled into generated/cloud.ts, e.g.
-	// https://todo.example.com. Empty means same origin (web builds only).
-	Endpoint   string      `json:"endpoint,omitempty"`
+	// https://todo.example.com. Empty means same origin (web builds only),
+	// until a deploy to an account gives the app an address (EndpointOf).
+	Endpoint string `json:"endpoint,omitempty"`
+	// EndpointOf names the target whose own address Endpoint is, for an app
+	// without a hostname of the operator's. It follows the write end.
+	EndpointOf string      `json:"endpoint_of,omitempty"`
 	Targets    []Target    `json:"targets"`
 	Migrations []Migration `json:"migrations"`
 	// Watch is what `nshc watch enable` made in an AWS account, nil when
@@ -658,6 +668,20 @@ func (s *State) Preview(label string) *Target {
 		}
 	}
 	return nil
+}
+
+// PublicAddress is the operator's own address of the app, "" when it has
+// none: the endpoint was never set, is a target's own address, or is under
+// example.com, which is nobody's (`nshc init` used to write one).
+func (s *State) PublicAddress() string {
+	u, err := url.Parse(s.Endpoint)
+	if err != nil || s.EndpointOf != "" {
+		return ""
+	}
+	if h := strings.ToLower(u.Hostname()); h == "example.com" || strings.HasSuffix(h, ".example.com") {
+		return ""
+	}
+	return s.Endpoint
 }
 
 // ActiveTarget returns the current write end or nil.

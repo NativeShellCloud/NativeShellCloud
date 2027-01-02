@@ -473,6 +473,8 @@ func (e *Env) Migrate(ctx context.Context, o Options) error {
 		e.row("Address", "repointed to %s", tgt.Name)
 	} else if !errors.Is(err, provider.ErrNotBuiltIn) {
 		e.printf("! repointing the public address failed (%v): the write end is %s\n", err, tgt.Name)
+	} else if err := e.ownAddress(tgt); err != nil {
+		e.printf("! the client was not made again for %s (%v); run `nshc deploy`\n", tgt.Name, err)
 	}
 
 	// Post-switch: old end refuses writes with a location.

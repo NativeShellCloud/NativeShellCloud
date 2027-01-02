@@ -14,6 +14,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -120,7 +121,7 @@ func (e *Env) site() *provider.Project {
 		targets = append(targets, t.Name)
 	}
 	return &provider.Project{
-		SiteDir: siteDir, Endpoint: e.S.Endpoint, Confirm: e.confirm,
+		SiteDir: siteDir, Endpoint: e.S.PublicAddress(), Confirm: e.confirm,
 		Dir:     e.Dir,
 		Name:    name,
 		Slug:    cmp.Or(e.S.Slug, name),
@@ -129,6 +130,31 @@ func (e *Env) site() *provider.Project {
 		Creds:   e.Creds,
 		Log:     func(s string) { e.printf("· %s\n", s) },
 	}
+}
+
+// ownAddress makes the address t's entry was given by its cloud the one the
+// app calls, for an app without a hostname of its own. An address only this
+// machine reaches is of no use to an app, and is left out.
+func (e *Env) ownAddress(t *project.Target) error {
+	u, err := url.Parse(t.Entry)
+	if err != nil || u.Scheme != "https" || e.S.PublicAddress() != "" {
+		return nil
+	}
+	if e.S.Endpoint != t.Entry || e.S.EndpointOf != t.Name {
+		e.S.Endpoint, e.S.EndpointOf = t.Entry, t.Name
+		if err := e.save(); err != nil {
+			return err
+		}
+		if _, err := Generate(e.Dir, e.P); err != nil {
+			return err
+		}
+		e.row("Endpoint", "%s · now in generated/cloud.ts", t.Entry)
+		e.printf("! This address is %s's alone, and a migration leaves it behind. Before you give the app to others, set a hostname of your own: `nshc gen --endpoint https://<hostname>`, then deploy again\n", t.Name)
+	}
+	if !project.Reaches(e.Dir, u.Hostname()) {
+		e.printf("! nsh.json does not let the app reach it yet: add %q to capabilities.network.hosts\n", u.Hostname())
+	}
+	return nil
 }
 
 // nameResources fixes the name this project's resources carry, before the

@@ -74,8 +74,7 @@ func watchOrigin(e *migrate.Env, given string) (string, error) {
 	if given != "" {
 		return watch.Origin(given)
 	}
-	// `nshc init` writes an address of example.com until there is a real one.
-	if ep := e.S.Endpoint; ep != "" && !strings.HasSuffix(ep, "example.com") {
+	if ep := e.S.PublicAddress(); ep != "" {
 		return watch.Origin(ep)
 	}
 	if t := e.S.ActiveTarget(); t != nil && t.Entry != "" {
