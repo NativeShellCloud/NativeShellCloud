@@ -46,6 +46,19 @@ the policy to hand an administrator; for Cloudflare, which has no dry run, the t
 are read, and whether it may edit them stays open until the first deploy. The first `nshc deploy` to a real account
 runs the same checks and stops before creating anything when one fails.
 
+## Names, and whose they are
+
+`<project>` in the names on this page is the directory's name and a random part, such as `todo_1a2b3c4d`, fixed in
+`.nshc/state.json` before the first target is made. So another clone, a CI job or a second project in a directory of the
+same name makes resources of its own and cannot reach yours. A project whose first target was made by an earlier nshc
+keeps the names it has: the directory's name alone.
+
+- **What is already there is left alone.** A new target is refused when a database, table, function, Worker, container
+  or bucket of its name exists. So is a deploy or a migration to Cloudflare whose hostname a Worker outside this project
+  answers at, `--yes` or not.
+- **Keep `.nshc/`.** Only the directory with the record of a target can update or destroy it. A CI job that throws its
+  directory away leaves behind what it deployed, one set a run. Do not deploy to a real account from such a job.
+
 ## AWS without a server: DynamoDB
 
 `NSHC_AWS_REMOTE=1 nshc deploy --target aws` makes two things, both billed by the request: the table

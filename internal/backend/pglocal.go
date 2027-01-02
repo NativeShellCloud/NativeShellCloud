@@ -172,6 +172,17 @@ func (p *PGLocal) SetEntryRole(ctx context.Context, password string) (string, er
 	return role, tx.Commit(ctx)
 }
 
+// PGDatabaseExists says whether the server of adminURL has a database dbName.
+func PGDatabaseExists(ctx context.Context, adminURL, dbName string) (exists bool, err error) {
+	admin, err := pgx.Connect(ctx, adminURL)
+	if err != nil {
+		return false, err
+	}
+	defer admin.Close(ctx)
+	err = admin.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM pg_database WHERE datname = $1)`, dbName).Scan(&exists)
+	return exists, err
+}
+
 // DropPGDatabase removes a local target database (tests and cleanup).
 func DropPGDatabase(ctx context.Context, adminURL, dbName string) error {
 	admin, err := pgx.Connect(ctx, adminURL)

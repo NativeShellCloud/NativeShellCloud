@@ -3,6 +3,8 @@ package provider
 import (
 	"archive/zip"
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +24,12 @@ func TestDynamoDeployEntry(t *testing.T) {
 	dir := fakeAWS(t)
 	p := dynamo{}
 	s := &Project{Dir: t.TempDir(), Slug: "ddbtest", App: testApp(t), Log: func(string) {}, Creds: mapCreds{KeyAWSRemote: "1"}}
+	there := fakeDynamo(t)
+	*there = true
+	if _, err := p.Allocate(ctx, s, "aws-01"); err == nil || !strings.Contains(err.Error(), "already there") {
+		t.Fatalf("a table that is there was taken over: %v", err)
+	}
+	*there = false
 	loc, err := p.Allocate(ctx, s, "aws-01")
 	if err != nil || loc != "xx-test-1/nshc-ddbtest-aws-01" {
 		t.Fatalf("locator = %q (%v)", loc, err)
@@ -54,6 +62,30 @@ func TestDynamoDeployEntry(t *testing.T) {
 		t.Errorf("package holds %d files", len(zr.File))
 	}
 	zr.Close()
+}
+
+// fakeDynamo answers DescribeTable for the AWS SDK: the table is there when
+// the returned flag is set.
+func fakeDynamo(t *testing.T) *bool {
+	t.Helper()
+	there := new(bool)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if op := r.Header.Get("X-Amz-Target"); op != "DynamoDB_20120810.DescribeTable" {
+			t.Errorf("unexpected call %s", op)
+		}
+		w.Header().Set("content-type", "application/x-amz-json-1.0")
+		if !*there {
+			w.WriteHeader(400)
+			w.Write([]byte(`{"__type":"com.amazonaws.dynamodb.v20120810#ResourceNotFoundException"}`))
+			return
+		}
+		w.Write([]byte(`{"Table":{"TableStatus":"ACTIVE"}}`))
+	}))
+	t.Cleanup(srv.Close)
+	t.Setenv("AWS_ENDPOINT_URL_DYNAMODB", srv.URL)
+	t.Setenv("AWS_ACCESS_KEY_ID", "test")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "test")
+	return there
 }
 
 // A record is opened as what it was made as: never a table of the same name

@@ -8,7 +8,10 @@ package migrate
 
 import (
 	"bufio"
+	"cmp"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"os"
@@ -80,6 +83,9 @@ func (e *Env) Confirm(q string) bool { return e.confirm(q) }
 // Slug is the project's name as the names of cloud resources carry it.
 func (e *Env) Slug() string { return e.site().Slug }
 
+// Name is the project's name for people: its directory's.
+func (e *Env) Name() string { return e.site().Name }
+
 // save writes S to the store.
 func (e *Env) save() error { return e.Store.Save(e.S) }
 
@@ -108,18 +114,41 @@ func (e *Env) site() *provider.Project {
 	if siteDir != "" {
 		siteDir, _ = filepath.Abs(siteDir)
 	}
-	slug := strings.Trim(nonWord.ReplaceAllString(strings.ToLower(filepath.Base(abs)), "_"), "_")
-	if slug == "" {
-		slug = "app"
+	name := cmp.Or(strings.Trim(nonWord.ReplaceAllString(strings.ToLower(filepath.Base(abs)), "_"), "_"), "app")
+	var targets []string
+	for _, t := range e.S.Targets {
+		targets = append(targets, t.Name)
 	}
 	return &provider.Project{
 		SiteDir: siteDir, Endpoint: e.S.Endpoint, Confirm: e.confirm,
-		Dir:   e.Dir,
-		Slug:  slug,
-		App:   e.P.App,
-		Creds: e.Creds,
-		Log:   func(s string) { e.printf("· %s\n", s) },
+		Dir:     e.Dir,
+		Name:    name,
+		Slug:    cmp.Or(e.S.Slug, name),
+		Targets: targets,
+		App:     e.P.App,
+		Creds:   e.Creds,
+		Log:     func(s string) { e.printf("· %s\n", s) },
 	}
+}
+
+// nameResources fixes the name this project's resources carry, before the
+// first of them is made. Where .nshc/ is not, such as in another clone, the
+// project gets a name of its own, so nothing made there can be taken for
+// what this one runs. A project that has targets keeps the names they have.
+func (e *Env) nameResources() error {
+	if e.S.Slug != "" || len(e.S.Targets) > 0 {
+		return nil
+	}
+	var id [4]byte
+	if _, err := rand.Read(id[:]); err != nil {
+		return err
+	}
+	// PostgreSQL cuts a database's name at 63 characters; the random part
+	// and the target's name must be in front of that.
+	name := e.Name()
+	e.S.Slug = strings.TrimRight(name[:min(len(name), 30)], "_") + "_" + hex.EncodeToString(id[:])
+	// Saved now: a run that dies while a server is being made finds it again.
+	return e.save()
 }
 
 // Open connects to a target's database through its adapter.
@@ -147,6 +176,9 @@ func (e *Env) Open(ctx context.Context, t *project.Target) (backend.Backend, err
 func (e *Env) NewTarget(ctx context.Context, kind string) (project.Target, error) {
 	p, err := provider.Get(kind)
 	if err != nil {
+		return project.Target{}, err
+	}
+	if err := e.nameResources(); err != nil {
 		return project.Target{}, err
 	}
 	name := e.S.NextName(p.NamePrefix())

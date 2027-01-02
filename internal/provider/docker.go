@@ -57,8 +57,17 @@ func (docker) RealNote(Credentials) string {
 	return "PostgreSQL from NSHC_PG_URL and a container on the Docker that the docker command reaches — nshc builds and runs the container; the hostname and TLS in front of it are yours"
 }
 
-func (docker) Allocate(_ context.Context, s *Project, name string) (string, error) {
-	return "nshc_" + s.Slug + "_" + strings.ReplaceAll(name, "-", "_"), nil
+func (p docker) Allocate(ctx context.Context, s *Project, name string) (string, error) {
+	// Deploying the entry replaces the container of its name.
+	box := containerName(s, &project.Target{Name: name})
+	if _, err := dockerRun(ctx, "container", "inspect", "--format", "{{.Id}}", box); err == nil {
+		return "", errTaken("container " + box)
+	}
+	admin, err := p.adminURL(ctx, s, name)
+	if err != nil {
+		return "", err
+	}
+	return newDatabase(ctx, s, admin, name)
 }
 
 func (docker) adminURL(ctx context.Context, s *Project, target string) (string, error) {
@@ -201,7 +210,7 @@ func (p docker) DeployEntry(ctx context.Context, s *Project, t *project.Target) 
 			run = append(run, "--user", fmt.Sprintf("%d:%d", uid, os.Getgid()))
 		}
 	}
-	vars := map[string]string{"NSHC_APP_NAME": s.Slug, "NSHC_ADDR": "0.0.0.0:" + entryPort}
+	vars := map[string]string{"NSHC_APP_NAME": s.Name, "NSHC_ADDR": "0.0.0.0:" + entryPort}
 	if q := dsn.Query(); q.Get("sslrootcert") != "" {
 		ca, err := os.ReadFile(q.Get("sslrootcert"))
 		if err != nil {

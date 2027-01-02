@@ -113,6 +113,18 @@ func functionName(s *Project, t *project.Target) string { return awsName("nshc",
 // awsCLI runs the aws command line in one region.
 type awsCLI struct{ region string }
 
+// functionFree refuses a Lambda that is there before the target it would be of.
+func (a awsCLI) functionFree(ctx context.Context, name string) error {
+	err := a.run(ctx, nil, "lambda", "get-function", "--function-name", name)
+	if err == nil {
+		return errTaken("Lambda " + name + " in " + a.region)
+	}
+	if awsGone(err) {
+		return nil
+	}
+	return err
+}
+
 type awsError struct{ msg string }
 
 func (e *awsError) Error() string { return e.msg }
@@ -478,7 +490,7 @@ func (a awsCLI) deployLambda(ctx context.Context, s *Project, t *project.Target,
 		}
 	}
 	model, _ := json.Marshal(s.App)
-	vars["NSHC_MODEL"], vars["NSHC_APP_NAME"] = string(model), s.Slug
+	vars["NSHC_MODEL"], vars["NSHC_APP_NAME"] = string(model), s.Name
 	if t.Files != "" {
 		vars["NSHC_FILES"] = t.Files
 	}

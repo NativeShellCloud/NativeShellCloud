@@ -2,8 +2,10 @@ package provider
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"nshc/internal/backend"
@@ -68,6 +70,21 @@ func (p cf) Allocate(ctx context.Context, s *Project, name string) (string, erro
 		return filepath.Join(".nshc", name+".sqlite"), nil
 	}
 	db := strings.ReplaceAll("nshc_"+s.Slug+"_"+strings.ReplaceAll(name, "-", "_"), "_", "-")
+	api, account := p.api(s, &project.Target{Name: name})
+	var dbs []struct{ Name string }
+	if err := api.call(ctx, "GET", "/accounts/"+url.PathEscape(account)+"/d1/database?name="+url.QueryEscape(db), nil, &dbs); err != nil {
+		return "", err
+	}
+	// The filter may match a part of a name.
+	if slices.ContainsFunc(dbs, func(d struct{ Name string }) bool { return d.Name == db }) {
+		return "", errTaken("D1 database " + db)
+	}
+	worker := workerName(s, &project.Target{Name: name})
+	if err := api.call(ctx, "GET", "/accounts/"+url.PathEscape(account)+"/workers/scripts/"+url.PathEscape(worker)+"/settings", nil, nil); err == nil {
+		return "", errTaken("Worker " + worker)
+	} else if !gone(err) {
+		return "", err
+	}
 	id, err := d1http.CreateDatabase(ctx, p.config(s.Creds, name, ""), db)
 	if err != nil {
 		return "", err

@@ -32,7 +32,7 @@ func openLocal(ctx context.Context, e *migrate.Env, given string, needed bool) (
 	for _, c := range e.P.App.Collections {
 		names = append(names, c.Name)
 	}
-	l, err := watch.OpenLocal(ctx, raw, e.Slug(), names, func(s string) { fmt.Fprintln(os.Stderr, "! "+s) })
+	l, err := watch.OpenLocal(ctx, raw, e.Name(), names, func(s string) { fmt.Fprintln(os.Stderr, "! "+s) })
 	switch {
 	case err == nil:
 		fmt.Printf("Recorded    %s  · GrepDash shows it; `nshc watch dashboard` prints its dashboard\n", l)

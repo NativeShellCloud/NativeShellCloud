@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -51,7 +52,7 @@ func (p cf) DeployEntry(ctx context.Context, s *Project, t *project.Target) (str
 		"name": name, "main": "worker.ts", "compatibility_date": "2026-12-01", "workers_dev": true,
 		"d1_databases": []map[string]string{{"binding": "DB", "database_name": name, "database_id": db}},
 	}
-	vars := map[string]string{"APP_NAME": s.Slug}
+	vars := map[string]string{"APP_NAME": s.Name}
 	if from := s.Creds.Lookup(t.Name, KeyMailFrom); from != "" {
 		vars["MAIL_FROM"] = from
 		conf["send_email"] = []map[string]string{{"name": "EMAIL"}}
@@ -238,9 +239,61 @@ func (a cfAPI) call(ctx context.Context, method, path string, body, result any) 
 	return nil
 }
 
+// publicHost is the hostname of the operator's that the project's endpoint
+// names, "" when there is none to point.
+func publicHost(s *Project) string {
+	u, err := url.Parse(s.Endpoint)
+	if err != nil || u.Scheme != "https" || strings.HasSuffix(u.Hostname(), ".workers.dev") {
+		return ""
+	}
+	return u.Hostname()
+}
+
+// ownWorker says whether name is the Worker of one of the project's targets.
+func ownWorker(s *Project) func(name string) bool {
+	return func(name string) bool {
+		return slices.ContainsFunc(s.Targets, func(t string) bool { return workerName(s, &project.Target{Name: t}) == name })
+	}
+}
+
+func errForeignWorker(host, worker string) error {
+	return fmt.Errorf("%s is the address of Worker %s, which is not one of this project's; it was left alone. If that is this app, deploy from the directory that has its .nshc/. Otherwise choose another hostname, or take the domain off that Worker in Cloudflare first", host, worker)
+}
+
+type workerDomain struct {
+	Hostname string `json:"hostname"`
+	Service  string `json:"service"`
+}
+
+func workerDomains(ctx context.Context, api cfAPI, account, host string) (out []workerDomain, err error) {
+	err = api.call(ctx, "GET", "/accounts/"+account+"/workers/domains?hostname="+url.QueryEscape(host), nil, &out)
+	return out, err
+}
+
+// RouteFree refuses an address that a Worker of somebody else's answers at.
+func (p cf) RouteFree(ctx context.Context, s *Project) error {
+	host := publicHost(s)
+	if host == "" || !p.Real(s.Creds) {
+		return nil
+	}
+	api, account := p.api(s, &project.Target{})
+	domains, err := workerDomains(ctx, api, account, host)
+	if err != nil {
+		return err
+	}
+	own := ownWorker(s)
+	for _, d := range domains {
+		if d.Hostname == host && !own(d.Service) {
+			return errForeignWorker(host, d.Service)
+		}
+	}
+	return nil
+}
+
 // SwitchRoute makes the app's public hostname a custom domain of the
 // target's Worker. A hostname that is already a custom domain of another
-// Worker moves over in one call. A DNS record somebody else put there (the
+// Worker of this project moves over in one call; one of any other Worker is
+// refused. A DNS record somebody else put there (the
 // address of the other cloud, after a migration back) has to go first:
 // Cloudflare does not attach a custom domain over one. The operator is
 // asked before it is deleted, and between the two calls the hostname does
@@ -249,17 +302,18 @@ func (p cf) SwitchRoute(ctx context.Context, s *Project, t *project.Target) erro
 	if _, ok := strings.CutPrefix(t.Locator, "d1:"); !ok {
 		return ErrNotBuiltIn
 	}
-	u, err := url.Parse(s.Endpoint)
-	if err != nil || u.Scheme != "https" || u.Hostname() == "" || strings.HasSuffix(u.Hostname(), ".workers.dev") {
-		return ErrNotBuiltIn // no public address of the operator's to point
+	host := publicHost(s)
+	if host == "" {
+		return ErrNotBuiltIn
 	}
 	api, account := p.api(s, t)
-	return attachDomain(ctx, api, account, u.Hostname(), workerName(s, t), true, s.Confirm)
+	return attachDomain(ctx, api, account, host, workerName(s, t), ownWorker(s), s.Confirm)
 }
 
 // attachDomain makes host a custom domain of the Worker name. One that is
-// another Worker's moves over with takeOver, and is left alone without.
-func attachDomain(ctx context.Context, api cfAPI, account, host, name string, takeOver bool, confirm func(string) bool) error {
+// another Worker's moves over when own says that Worker is ours too, and is
+// left alone otherwise; nil: none is.
+func attachDomain(ctx context.Context, api cfAPI, account, host, name string, own func(worker string) bool, confirm func(string) bool) error {
 	// The zone is the longest suffix of the hostname the account has.
 	var zoneID string
 	labels := strings.Split(host, ".")
@@ -277,11 +331,8 @@ func attachDomain(ctx context.Context, api cfAPI, account, host, name string, ta
 	if zoneID == "" {
 		return fmt.Errorf("no zone for %s in this Cloudflare account", host)
 	}
-	var domains []struct {
-		Hostname string `json:"hostname"`
-		Service  string `json:"service"`
-	}
-	if err := api.call(ctx, "GET", "/accounts/"+account+"/workers/domains?hostname="+url.QueryEscape(host), nil, &domains); err != nil {
+	domains, err := workerDomains(ctx, api, account, host)
+	if err != nil {
 		return err
 	}
 	attached := false
@@ -290,8 +341,8 @@ func attachDomain(ctx context.Context, api cfAPI, account, host, name string, ta
 			if d.Service == name {
 				return nil // already there
 			}
-			if !takeOver {
-				return fmt.Errorf("%s is the address of Worker %s; it was left alone. Choose a hostname of its own", host, d.Service)
+			if own == nil || !own(d.Service) {
+				return errForeignWorker(host, d.Service)
 			}
 			attached = true
 		}
@@ -342,7 +393,7 @@ func attachDomain(ctx context.Context, api cfAPI, account, host, name string, ta
 			}
 		}
 	}
-	err := api.call(ctx, "PUT", "/accounts/"+account+"/workers/domains", map[string]any{
+	err = api.call(ctx, "PUT", "/accounts/"+account+"/workers/domains", map[string]any{
 		"hostname": host, "service": name, "zone_id": zoneID, "environment": "production", "override_existing_origin": true,
 	}, nil)
 	if err != nil {

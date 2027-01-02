@@ -65,10 +65,14 @@ func (EnvCredentials) Lookup(_, key string) string {
 // Project is the project a Provider works on.
 type Project struct {
 	Dir   string // project directory
-	Slug  string // the project's name in lowercase letters, digits and underscores
+	Name  string // the project's name, for people: the sender of its mail
+	Slug  string // what the names of its resources carry: lowercase letters, digits and underscores
 	App   *model.App
 	Creds Credentials
 	Log   func(string)
+	// Targets names every target the project has or had. A resource that
+	// carries another name is somebody else's.
+	Targets []string
 	// SiteDir is the absolute directory of the app's site, "" without one.
 	SiteDir string
 	// Endpoint is the app's public origin (https://todo.example.com), "" if
@@ -82,6 +86,18 @@ type Project struct {
 // ErrNotBuiltIn is what DeployEntry and SwitchRoute return when the adapter
 // leaves the step to the operator (--entry-cmd, --switch-cmd, or by hand).
 var ErrNotBuiltIn = errors.New("not built into this adapter")
+
+// errTaken is Allocate's refusal to take over what it did not make.
+func errTaken(what string) error {
+	return fmt.Errorf("%s is already there, and this project's record (.nshc/state.json) does not list it. It may hold another project's data, so it was left alone. If it is this project's, deploy from the directory that has its .nshc/", what)
+}
+
+// RouteChecker is a kind whose SwitchRoute can be refused. RouteFree says so
+// beforehand, by only reading: whether the project's public address is in the
+// hands of something that is not this project's.
+type RouteChecker interface {
+	RouteFree(ctx context.Context, s *Project) error
+}
 
 // Provider is the adapter of one kind of target.
 type Provider interface {
@@ -104,7 +120,9 @@ type Provider interface {
 	// RealNote is the line printed before a deploy to a real account.
 	RealNote(c Credentials) string
 	// Allocate creates what a new target named name needs before it can be
-	// opened, and returns its locator.
+	// opened, and returns its locator. A new target starts from nothing: when
+	// something of its name is already there, it is another project's, and
+	// Allocate says so (errTaken) and leaves it alone.
 	Allocate(ctx context.Context, s *Project, name string) (locator string, err error)
 	// Open connects to a target's database with the privileged role.
 	Open(ctx context.Context, s *Project, t *project.Target) (backend.Backend, error)
